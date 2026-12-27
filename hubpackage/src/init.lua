@@ -67,7 +67,7 @@ typemeta =  {
 
 local initialized = false
 local clearcreatemsg_timer
-local shutdown_requested = false
+local mqtt_session = 0           -- identifies the current connection attempt; changing it makes older ones stale
 
 local MASTERPROFILE = 'mqttcreator.v9'
 local MASTERLABEL = 'MQTT Device Creator V1.9'
@@ -102,18 +102,7 @@ cap_reset = capabilities["partyvoice23922.resetselect"]
 
 
 
-local function schedule_subscribe()
-
-  if client then
-    sub.subscribe_all()
-  else
-    log.warn('Broker not yet connected')
-    thisDriver:call_with_delay(2, schedule_subscribe)
-  end
-end
-
-
-local function create_MQTT_client(device)
+local function create_MQTT_client(device, on_error)
 
   local connect_args = {}
   connect_args.uri = device.preferences.broker
@@ -129,24 +118,35 @@ local function create_MQTT_client(device)
   SUBSCRIBED_TOPICS = {}
 
   -- create mqtt client
-  client = mqtt.client(connect_args)
+  local new_client = mqtt.client(connect_args)
+  client = new_client
 
-  client:on{
+  new_client:on{
     connect = function(connack)
       if connack.rc ~= 0 then
         log.error ("connection to broker failed:", connack:reason_string(), connack)
-        device:emit_event(cap_status.status('Failed to Connect to Broker'))
-        client = nil
+        if client == nil then              -- not already replaced by a newer client
+          device:emit_event(cap_status.status('Failed to Connect to Broker'))
+        end
+        return
+      end
+      if client ~= new_client then           -- replaced while it was still connecting
+        new_client:disconnect()
         return
       end
       log.info("Connected to MQTT broker:", connack) -- successful connection
       device:emit_event(cap_status.status('Connected to Broker'))
       client_reset_inprogress = false
-      thisDriver:call_with_delay(1, schedule_subscribe)
+      thisDriver:call_with_delay(1, function()
+        if client == new_client then
+          SUBSCRIBED_TOPICS = {}             -- forget any subscribe attempted before the connection was open
+          sub.subscribe_all()
+        end
+      end)
     end,
 
     message = function(msg)
-      assert(client:acknowledge(msg))
+      new_client:acknowledge(msg)            -- if this fails, the error event below starts a reconnect
 
       --log.info("received:", msg, type(msg))
       -- example msg:  PUBLISH{payload="Hello world", topic="testmqtt/pimylifeup", dup=false, type=3, qos=0, retain=false}
@@ -158,19 +158,78 @@ local function create_MQTT_client(device)
 
     error = function(err)
       log.error("MQTT client error:", err)
-      client = nil
+      on_error()
     end,
   }
 
-  return client
+  return new_client
+
+end
+
+
+-- Connect to the broker. After ANY failure, wait and try again, unless this session has been replaced or ended
+local function start_mqtt(device)
+
+  mqtt_session = mqtt_session + 1
+  local session = mqtt_session
+
+  local function reconnect()
+
+    if session ~= mqtt_session then; return; end
+    mqtt_session = mqtt_session + 1          -- the same failure can be reported more than once
+    local waiting_session = mqtt_session
+
+    client = nil
+    client_reset_inprogress = true
+    device:emit_event(cap_status.status('Reconnecting...'))
+    device:emit_event(cap_topiclist.topiclist(' ', { visibility = { displayed = false } }))
+
+    -- pause, then try to create new mqtt client
+    cosock.spawn(function()
+      cosock.socket.sleep(creator_device.preferences.reconndelay or 15)
+      if waiting_session == mqtt_session then
+        log.info ('Attempting to reconnect to broker...')
+        start_mqtt(device)
+      end
+    end, 'MQTT reconnect wait')
+  end
+
+  -- A failed send is reported only through the client's error event: run_sync may then never return
+  local session_client = create_MQTT_client(device, reconnect)
+
+  -- Run MQTT loop in separate thread
+
+  cosock.spawn(function()
+    local ok, err = mqtt.run_sync(session_client)
+    log.warn ('MQTT run_sync returned: ', err or 'connection closed')
+    reconnect()
+  end, 'MQTT synch mode')
+
+end
+
+
+-- Disconnect, and end any pending reconnect
+local function stop_mqtt(unsubscribe)
+
+  mqtt_session = mqtt_session + 1
+
+  if client then
+    if unsubscribe then; sub.unsubscribe_all(); end
+
+    local rc, err = client:disconnect()
+    if rc == false then
+      log.error ('\tDisconnect failed with err:', err)
+    elseif rc == true then
+      log.debug ('\tDisconnected from broker')
+    end
+    client = nil
+  end
 
 end
 
 
 function init_mqtt(device)
 
-  if client_reset_inprogress == true then; return; end
-  
   if device == nil then; device = creator_device; end       -- needed if invoked via driver:call_with_delay() method
 
   if device.preferences.broker == '192.168.1.xxx' or
@@ -182,65 +241,11 @@ function init_mqtt(device)
 
   device:emit_event(cap_status.status('Connecting...'))
   
-  -- If already connected, then unsubscribe alland  shutdown
-  if client then
-    log.debug ('Unsubscribing all and disconnecting current client...')
-    
-    sub.unsubscribe_all()
+  -- If already connected, then unsubscribe all and disconnect
+  stop_mqtt(true)
 
-    local rc, err = client:disconnect()
-    if rc == false then
-      log.error ('\tDisconnect failed with err:', err)
-    elseif rc == true then
-      log.debug ('\tDisconnected from broker')
-    end
-  end
+  start_mqtt(device)
 
-  client = create_MQTT_client(device)
-
-  if client and (device:get_field('client_thread') ~= true) then
-  
-  -- Run MQTT loop in separate thread
-
-    cosock.spawn(function()
-      device:set_field('client_thread', true)
-      
-      while true do
-        local ok, err = mqtt.run_sync(client)
-        client = nil
-        if ok == false then
-          log.warn ('MQTT run_sync returned: ', err)
-          if shutdown_requested == true then
-            device:emit_event(cap_status.status('Driver shutdown'))
-            return
-          end
-          if string.lower(err):find('connection refused', 1, 'plaintext') or (err == "closed") or 
-             string.lower(err):find('no route to host', 1, 'plaintext') then
-            device:emit_event(cap_status.status('Reconnecting...'))
-            device:emit_event(cap_topiclist.topiclist(' ', { visibility = { displayed = false } }))
-            client_reset_inprogress = true
-            -- pause, then try to create new mqtt client
-            cosock.socket.sleep(creator_device.preferences.reconndelay or 15)
-            log.info ('Attempting to reconnect to broker...')
-            client = create_MQTT_client(device)
-          else
-            break
-          end
-        else
-          log.error ('Unexpected return from MQTT client:', ok, err)
-        end
-      end
-      
-      device:set_field('client_thread', false)
-    end, 'MQTT synch mode')
-
-    -- Schedule device subscriptions
-    --thisDriver:call_with_delay(3, schedule_subscribe)
-    
-  elseif client == nil then
-    log.error ('Create MQTT Client failed')
-    thisDriver:call_with_delay(creator_device.preferences.reconndelay or 15, init_mqtt)
-  end
 end
 
 ------------------------------------------------------------------------
@@ -393,21 +398,14 @@ local function device_removed(driver, device)
       sub.unsubscribe(id, topic, true)
     end
   else
-    if client then
-      sub.unsubscribe_all()
-      shutdown_requested = true
-      client:disconnect()
-    end
+    stop_mqtt(true)
     initialized = false
   end
 
   local devicelist = driver:get_devices()
 
   if #devicelist == 0 then
-    if client then
-      shutdown_requested = true
-      client:disconnect()
-    end
+    stop_mqtt()
   end
 
 end
@@ -422,6 +420,8 @@ end
 
 local function shutdown_handler(driver, event)
 
+  if event ~= 'shutdown' then; return; end
+
   log.info ('*** Driver being shut down ***')
 
   if client then
@@ -434,11 +434,14 @@ local function shutdown_handler(driver, event)
     end
     --]]
 
-    shutdown_requested = true
-    client:disconnect()
+    stop_mqtt()
     creator_device:emit_event(cap_status.status('Driver Shutdown'))
     log.info("Disconnected from MQTT broker")
   end
+
+  -- When a driver has its own shutdown handler, the hub libraries leave it to that handler to end the
+  -- process. Without this the driver stays loaded but disconnected, with status 'Driver Shutdown'.
+  os.exit(0)
 
 end
 
