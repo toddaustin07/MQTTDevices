@@ -21,7 +21,7 @@ components:
       - id: partyvoice23922.refresh
         version: 1
     categories:
-      - name: PowerMeter
+      - name: PowerMeasurementSensor
 metadata:
   ocfDeviceType: x.com.st.d.energymeter
 preferences:

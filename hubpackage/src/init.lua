@@ -44,7 +44,7 @@ typemeta =  {
               ['Contact']      = { ['profile'] = 'mqttcontact.v2',       ['created'] = 0, ['switch'] = false },
               ['Motion']       = { ['profile'] = 'mqttmotion.v2',        ['created'] = 0, ['switch'] = false },
               ['Alarm']        = { ['profile'] = 'mqttalarm.v2',         ['created'] = 0, ['switch'] = false },
-              ['Dimmer']       = { ['profile'] = 'mqttdimmer.v3',        ['created'] = 0, ['switch'] = true },
+              ['Dimmer']       = { ['profile'] = 'mqttdimmer.v5d',       ['created'] = 0, ['switch'] = true },
               ['Acceleration'] = { ['profile'] = 'mqttaccel.v1',         ['created'] = 0, ['switch'] = false },
               ['Lock']         = { ['profile'] = 'mqttlock.v2',          ['created'] = 0, ['switch'] = false },
               ['Presence']     = { ['profile'] = 'mqttpresence.v1',      ['created'] = 0, ['switch'] = false },
@@ -275,6 +275,12 @@ local function device_init(driver, device)
     init_mqtt(device)
 
   else
+  ---[[ ***** REMOVE AT NEXT UPDATE ******
+    local dtype = device.device_network_id:match('MQTT_(.+)_+')
+    if dtype == 'Dimmer' then
+      device:try_update_metadata({profile = 'mqttdimmer.v5d'})
+    end
+  --]]
     device:emit_event(cap_status.status('Not Subscribed'))
   end
   

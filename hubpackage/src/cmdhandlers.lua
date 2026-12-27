@@ -112,14 +112,31 @@ local function handle_switch(driver, device, command)
 
   local dtype = device.device_network_id:match('MQTT_(.+)_+')
   
-  if dtype == 'Switch' and device.preferences.publish == true then
-      
+  if device.preferences.publish == true then
+  
     local cmdmap = {
                       ['on'] = device.preferences.switchon,
                       ['off'] = device.preferences.switchoff
                    }
-           
-    publish_message(device, cmdmap[command.command])
+    local pubsw = cmdmap[command.command]
+  
+    if dtype == 'Switch' then
+      publish_message(device, pubsw)
+    
+    elseif dtype == 'Dimmer' then
+      local pubmsg = pubsw
+      if device.preferences.format == 'json' then
+        if ((device.preferences.jsonelementsw ~= nil) and (device.preferences.jsonelementsw ~= 'xxxxx')) then
+          if type(tonumber(pubsw)) ~= 'number' then
+            pubsw = '"' .. pubsw .. '"'
+          end
+      
+          pubmsg = string.format('{"%s":%s, "%s":%s}', device.preferences.jsonelement, tostring(device.state_cache.main.switchLevel.level.value), device.preferences.jsonelementsw, pubsw)
+        end
+      end
+      publish_message(device, pubmsg)
+    
+  end
 
   end
 end
@@ -174,17 +191,39 @@ local function handle_dimmer(driver, device, command)
     
   device:emit_event(capabilities.switchLevel.level(dimmerlevel))
   
+  
   if device:supports_capability_by_id('switch') then
-    if dimmerlevel > 0 then
-      device:emit_event(capabilities.switch.switch('on'))
-    else
-      device:emit_event(capabilities.switch.switch('off'))
+    if device.preferences.swlink ~= false then
+      local swstate = 'off'
+      if dimmerlevel > 0 then; swstate = 'on'; end
+      device:emit_event(capabilities.switch.switch(swstate))
     end
   end
   
   if device.preferences.publish == true then
+
+    local pubmsg = tostring(dimmerlevel)
+  
+    if device.preferences.format == 'json' then
+
+      if ((device.preferences.jsonelementsw ~= nil) and (device.preferences.jsonelementsw ~= 'xxxxx')) then
+      
+        local pubsw = device.preferences.switchoff
+        if device.state_cache.main.switch.switch.value == 'on' then
+          pubsw = device.preferences.switchon
+        end
+      
+        if type(tonumber(pubsw)) ~= 'number' then
+          pubsw = '"' .. pubsw .. '"'
+        end
+      
+        pubmsg = string.format('{"%s":%s, "%s":%s}', device.preferences.jsonelement, tostring(dimmerlevel), device.preferences.jsonelementsw, pubsw)
+      
+      end
     
-    publish_message(device, tostring(dimmerlevel))
+    end
+    
+    publish_message(device, pubmsg)
     
   end
 end

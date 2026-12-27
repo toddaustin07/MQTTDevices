@@ -11,7 +11,7 @@ components:
       - id: partyvoice23922.refresh
         version: 1
     categories:
-      - name: Other
+      - name: Others
 preferences:
   - title: "Subscribe Topic"
     name: subTopic

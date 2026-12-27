@@ -13,7 +13,7 @@ components:
       - id: partyvoice23922.refresh
         version: 1
     categories:
-      - name: Motion
+      - name: MotionSensor
 metadata:
   ocfDeviceType: x.com.st.d.sensor.motion
 preferences:

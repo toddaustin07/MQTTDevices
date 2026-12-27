@@ -9,7 +9,7 @@ components:
       - id: partyvoice23922.refresh
         version: 1
     categories:
-      - name: Other
+      - name: Others
 preferences:
   - title: "Subscribe Topic"
     name: subTopic
@@ -37,3 +37,10 @@ preferences:
     definition:
       stringType: text
       default: "data.text"
+  - title: "Allow Repeated Messages"
+    name: allowRepeat
+    description: "Generate events for identical MQTT messages"
+    required: false
+    preferenceType: boolean
+    definition:
+      default: false
